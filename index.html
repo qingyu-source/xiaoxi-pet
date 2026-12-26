@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小小汐</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;
+    font-family:"Microsoft YaHei","PingFang SC","Hiragino Sans GB",sans-serif;
+    background:linear-gradient(180deg,#cfe4f8 0%,#e2effc 55%,#f6fbff 100%);
+    user-select:none;-webkit-user-select:none;cursor:default;touch-action:manipulation;}
+  #icons{position:fixed;left:20px;top:20px;display:flex;flex-direction:column;gap:16px;opacity:.5;pointer-events:none}
+  .di{width:54px;height:54px;border-radius:12px;background:rgba(255,255,255,.8);
+      box-shadow:0 2px 8px rgba(90,130,170,.2);display:flex;align-items:center;justify-content:center;
+      font-size:24px;color:#7ba3c9}
+  #bar{position:fixed;left:0;right:0;bottom:0;height:44px;background:rgba(255,255,255,.75);
+    border-top:1px solid rgba(140,180,220,.4);display:flex;align-items:center;justify-content:center;
+    font-size:13px;color:#5f80a0;letter-spacing:2px}
+  #pet{position:fixed;left:0;top:0;width:200px;cursor:pointer;will-change:transform;z-index:5}
+  #pet video{position:absolute;left:0;bottom:0;width:100%;height:auto;pointer-events:none;
+    opacity:0;background:transparent;transition:opacity .07s linear}
+  #pet video.front{opacity:1}
+  #bubble{position:fixed;left:0;top:0;max-width:240px;padding:6px 12px;border-radius:12px;
+    background:rgba(255,255,255,.93);color:#17364f;font-size:14px;line-height:1.4;
+    box-shadow:0 3px 12px rgba(70,110,150,.2);opacity:0;transform:translate(-50%,-100%);
+    transition:opacity .15s;pointer-events:none;white-space:nowrap;z-index:9}
+  #bubble.on{opacity:1}
+  #clock{position:fixed;right:20px;top:18px;font-size:13px;color:#5f80a0;background:rgba(255,255,255,.65);
+    padding:4px 12px;border-radius:10px}
+  #hint{position:fixed;right:20px;bottom:56px;font-size:12px;color:#86a5c0}
+</style>
+</head>
+<body>
+<div id="icons"><div class="di">◻</div><div class="di">◻</div><div class="di">◻</div></div>
+<div id="bar">小小汐</div>
+<div id="clock">--:--</div>
+<div id="hint">按 F11 全屏 · 点她一下 · 点空白处她会跑过去</div>
+<div id="pet"><video id="vA" muted playsinline preload="auto"></video><video id="vB" muted playsinline preload="auto"></video></div>
+<div id="bubble"></div>
+<script>
+(function(){
+  var VW = 200;
+  var pet = document.getElementById('pet');
+  var bubble = document.getElementById('bubble');
+  var videos = [document.getElementById('vA'), document.getElementById('vB')];
+  var front = 0;
+  var clockEl = document.getElementById('clock');
+  var curKey = '';
+  var state = 'idle';
+  var x = 0, y = 0, targetX = 0, targetY = 0, dir = 1, speed = 0;
+  var petH = 150;
+  var maxX = 0, maxY = 0;
+  var walkTimer = null, bubbleTimer = null, helloDone = false;
+  var pending = null;      /* 等待 canplay 后切换的那个 video */
+
+  var CROPS = {
+    idle:   {z:1.208, cx:0.4984},
+    move1:  {z:1.212, cx:0.4992},
+    move2:  {z:1.216, cx:0.5047},
+    click1: {z:1.25,  cx:0.4984},
+    click2: {z:1.212, cx:0.5008},
+    click3: {z:1.216, cx:0.4797}
+  };
+
+  var LINES = {
+    click1: ["诶……你、你干嘛呀。","别、别突然戳我……","脸好热，都是你害的。","吓我一跳！"],
+    click2: ["哈哈哈哈别挠了！","痒——痒死啦！","咯咯咯……我投降！","你手怎么这么坏呀。"],
+    click3: ["干嘛啦！","哼，我记住你了。","再戳我就跑了啊。","你手怎么这么欠。"],
+    move:   ["我逛一圈。","这桌面还挺大。","喂，作业写了没？","我跑到那边去了。","那边好像有点好玩。","别老盯着我看。"]
+  };
+  var CLICK_KEYS = ['click1','click2','click3'];
+
+  function pick(a){ return a[Math.floor(Math.random()*a.length)]; }
+
+  function applyCrop(v, key){
+    var c = CROPS[key] || {z:1,cx:0.5};
+    v.style.width = (100*c.z) + '%';
+    v.style.left = ((0.5 - c.cx*c.z)*100) + '%';
+    v.style.transform = dir < 0 ? 'scaleX(-1)' : '';
+  }
+
+  function playClip(key, loop, onEnd){
+    var keyChanged = (key !== curKey);
+    var next = videos[1 - front];
+    var old = videos[front];
+
+    function swap(){
+      if (pending !== next) return;      /* 已经被后来的切换顶掉 */
+      pending = null;
+      next.classList.add('front');
+      old.classList.remove('front');
+      applyCrop(next, key);
+      try { next.playbackRate = 1; } catch(e){}
+      var p = next.play(); if (p && p.catch) p.catch(function(){});
+      front = 1 - front;
+      curKey = key;
+      setTimeout(function(){ if (!old.classList.contains('front')) { try{ old.pause(); }catch(e){} } }, 140);
+    }
+
+    next.loop = !!loop;
+    next.onended = function(){ if (next === videos[front]) { if (onEnd) onEnd(); } };
+    next.oncanplay = swap;
+    next.onplaying = swap;
+
+    if (keyChanged || !next.src) {
+      applyCrop(next, key);
+      next.src = 'v/' + key + '.webm';
+      try { next.load(); } catch(e){}
+      pending = next;
+      var p = next.play(); if (p && p.catch) p.catch(function(){});
+    } else {
+      try { next.currentTime = 0; } catch(e){}
+      pending = next;
+      var p2 = next.play(); if (p2 && p2.catch) p2.catch(function(){});
+      swap();
+    }
+  }
+
+  function layout(){
+    var v = videos[front];
+    petH = v.videoWidth ? Math.round(VW * v.videoHeight / v.videoWidth) : 150;
+    pet.style.height = petH + 'px';
+    maxX = Math.max(0, window.innerWidth - VW);
+    maxY = Math.max(0, window.innerHeight - 44 - petH);
+    if (x > maxX) x = maxX;
+    if (y > maxY) y = maxY;
+    pet.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    updateBubblePos();
+  }
+
+  function showBubble(text){
+    bubble.textContent = text;
+    bubble.classList.add('on');
+    updateBubblePos();
+    if (bubbleTimer) clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(function(){ bubble.classList.remove('on'); }, 2400);
+  }
+
+  function updateBubblePos(){
+    bubble.style.left = (x + VW/2) + 'px';
+    bubble.style.top = (y + 8) + 'px';
+  }
+
+  function goIdle(){
+    state = 'idle';
+    playClip('idle', true);
+    if (walkTimer) clearTimeout(walkTimer);
+    walkTimer = setTimeout(function(){
+      if (state === 'idle') startWalk();
+    }, 900 + Math.random()*2200);
+  }
+
+  function startWalk(){
+    targetX = Math.random() * maxX;
+    targetY = Math.random() * maxY;
+    var dx = targetX - x, dy = targetY - y;
+    if (Math.sqrt(dx*dx + dy*dy) < 90) {
+      targetX = maxX - x; targetY = Math.random() * maxY;
+      dx = targetX - x; dy = targetY - y;
+    }
+    dir = dx >= 0 ? 1 : -1;
+    speed = 70 + Math.random()*80;
+    state = 'walk';
+    playClip(Math.random() < 0.5 ? 'move1' : 'move2', true);
+    if (Math.random() < 0.35) showBubble(pick(LINES.move));
+  }
+
+  function onPoke(e){
+    if (e) { e.stopPropagation(); e.preventDefault(); }
+    if (state === 'click') return;
+    state = 'click';
+    if (walkTimer) clearTimeout(walkTimer);
+    var key = pick(CLICK_KEYS);
+    playClip(key, false, function(){ goIdle(); });
+    showBubble(pick(LINES[key]));
+  }
+
+  pet.addEventListener('click', onPoke);
+  pet.addEventListener('touchend', onPoke);
+
+  document.addEventListener('click', function(e){
+    if (state === 'click') return;
+    targetX = Math.max(0, Math.min(maxX, e.clientX - VW/2));
+    targetY = Math.max(0, Math.min(maxY, e.clientY - petH/2));
+    dir = targetX >= x ? 1 : -1;
+    speed = 160;
+    state = 'walk';
+    if (walkTimer) clearTimeout(walkTimer);
+    playClip(Math.random() < 0.5 ? 'move1' : 'move2', true);
+  });
+
+  window.addEventListener('resize', layout);
+
+  videos[0].addEventListener('loadedmetadata', function(){
+    layout();
+    if (!helloDone) {
+      helloDone = true;
+      setTimeout(function(){ showBubble('你来啦。'); }, 400);
+    }
+  });
+
+  var last = 0;
+  function tick(ts){
+    var dt = (ts - last) / 1000;
+    if (!(dt > 0) || dt > 0.1) dt = 0.016;
+    last = ts;
+    if (state === 'walk') {
+      var dx = targetX - x, dy = targetY - y;
+      var dist = Math.sqrt(dx*dx + dy*dy);
+      var step = speed * dt;
+      if (dist <= step) {
+        x = targetX; y = targetY;
+        pet.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+        updateBubblePos();
+        goIdle();
+      } else {
+        x += dx / dist * step;
+        y += dy / dist * step;
+        pet.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+        updateBubblePos();
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function tickClock(){
+    var d = new Date();
+    var h = d.getHours(), m = d.getMinutes();
+    clockEl.textContent = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+
+  x = Math.random() * Math.max(0, window.innerWidth - VW);
+  y = Math.random() * Math.max(0, window.innerHeight - 44 - 150);
+  layout();
+  playClip('idle', true);
+  tickClock();
+  setInterval(tickClock, 20000);
+  requestAnimationFrame(tick);
+  setTimeout(function(){ if (state === 'idle') startWalk(); }, 2000);
+})();
+</script>
+</body>
+</html>
